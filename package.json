@@ -1,0 +1,61 @@
+{
+  "name": "feishu-bitable-print-plugin",
+  "private": false,
+  "version": "0.10.3",
+  "description": "Privacy-first document layout and local printing for Feishu/Lark Base.",
+  "type": "module",
+  "license": "MIT",
+  "author": "EASON2795 and contributors",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/EASON2795/feishu-bitable-print-plugin.git"
+  },
+  "homepage": "https://eason2795.github.io/feishu-bitable-print-plugin/",
+  "bugs": {
+    "url": "https://github.com/EASON2795/feishu-bitable-print-plugin/issues"
+  },
+  "keywords": [
+    "feishu",
+    "lark",
+    "bitable",
+    "base",
+    "print",
+    "direct-print",
+    "invoice"
+  ],
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
+  "output": "dist",
+  "scripts": {
+    "dev": "vite",
+    "dev:host": "vite --host",
+    "build": "tsc -b && vite build",
+    "build:chrome": "tsc -b && vite build --mode chrome --outDir dist-chrome",
+    "lint": "eslint .",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@lark-base-open/js-sdk": "^1.0.2",
+    "docx": "9.16.2",
+    "exceljs": "4.4.0",
+    "html2canvas": "1.4.1",
+    "jspdf": "4.2.1",
+    "react": "^19.2.4",
+    "react-dom": "^19.2.4"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.4",
+    "@types/node": "^24.12.0",
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^6.0.1",
+    "eslint": "^9.39.4",
+    "eslint-plugin-react-hooks": "^7.0.1",
+    "eslint-plugin-react-refresh": "^0.5.2",
+    "globals": "^17.4.0",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.57.0",
+    "vite": "^8.0.1"
+  }
+}
