@@ -35,6 +35,7 @@ import { exportWordDocument } from './wordExport'
 import { exportExcelDocument } from './excelExport'
 import { buildPrintDocument } from './printDocument'
 import {
+  isPhoneUsable,
   loadLocalPrinterSettings,
   loadPrinterSettings,
   resolvePrinterProfile,
@@ -2184,6 +2185,9 @@ function PrinterBar({
       <span className="printer-bar-status">
         {status}
         {resolved ? ` · ${resolved.phone} · ${resolved.email}` : ''}
+        {resolved && !isPhoneUsable(resolved.phone) ? (
+          <strong style={{ color: '#d4380d' }}>{` · 电话不是完整的 11 位手机号，表头电话不会替换，请在「管理打印人员」里改正`}</strong>
+        ) : null}
       </span>
       {!settings.selectedId && !resolved && firstOwner && settings.profiles.length ? (
         <label className="printer-bar-select">
@@ -2263,7 +2267,13 @@ function PrinterEditor({
             placeholder={currentOwner ? `如：${currentOwner}` : '飞书里“负责人”的名字'}
             value={profile.ownerNames}
           />
-          <input onChange={(event) => updateDraft(index, 'phone', event.target.value)} placeholder="+86-..." value={profile.phone} />
+          <input
+            onChange={(event) => updateDraft(index, 'phone', event.target.value)}
+            placeholder="+86-138..."
+            style={isPhoneUsable(profile.phone) ? undefined : { borderColor: '#d4380d', color: '#d4380d' }}
+            title={isPhoneUsable(profile.phone) ? undefined : '不是完整的 11 位手机号，表头电话不会替换'}
+            value={profile.phone}
+          />
           <input onChange={(event) => updateDraft(index, 'email', event.target.value)} placeholder="邮箱" value={profile.email} />
           <button
             className="batch-link"

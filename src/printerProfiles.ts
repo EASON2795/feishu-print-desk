@@ -120,6 +120,12 @@ function phoneDigits(phone: string): string {
   return digits.length > 11 ? digits.slice(-11) : digits
 }
 
+/** 电话能不能用来替换表头：要能认出一个完整的 11 位手机号。空着也算没问题。 */
+export function isPhoneUsable(phone: string): boolean {
+  if (!phone.trim()) return true
+  return /^1[3-9]\d{9}$/.test(phoneDigits(phone))
+}
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
