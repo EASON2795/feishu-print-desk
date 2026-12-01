@@ -3,7 +3,7 @@
 // - 明细表是规整的行列，数字是真正的数字，合计用 SUM 公式，改了数量/金额会自动重算；
 // - 明细里的照片放进对应单元格，印章放在大致原来的位置。
 import type { Workbook, Worksheet } from 'exceljs'
-import { VECTOR_EXPORT_STYLES, downloadBlob, getExportPages, prepareExportFrame } from './localExport'
+import { prepareVectorExportFrame, downloadBlob, getExportPages } from './localExport'
 import { buildPdfFileName } from './printDocument'
 import type { PiPrintPayload } from './types'
 
@@ -36,7 +36,7 @@ export async function exportExcelDocument(payload: PiPrintPayload): Promise<void
 
 export async function buildExcelBlob(payload: PiPrintPayload): Promise<Blob> {
   const ExcelJS = (await import('exceljs')).default
-  const frame = await prepareExportFrame(payload, VECTOR_EXPORT_STYLES)
+  const { frame } = await prepareVectorExportFrame(payload)
   try {
     const view = frame.document.defaultView
     if (!view) throw new Error('导出页面初始化失败，请重试。')

@@ -30,7 +30,7 @@ import {
   getPrintRuntimeLabel,
   printDirectly,
 } from './localPrint'
-import { exportLongImage, exportVectorPdf } from './localExport'
+import { exportLongImage, exportVectorPdf, preloadExportFont } from './localExport'
 import { exportWordDocument } from './wordExport'
 import { exportExcelDocument } from './excelExport'
 import { buildPrintDocument } from './printDocument'
@@ -247,6 +247,12 @@ function App() {
     templateWorkspaceRef.current = initialWorkspace
     return initialWorkspace
   })
+
+  useEffect(() => {
+    // 插件打开 3 秒后在后台下载导出字体，点导出时就不用再等。
+    const timer = window.setTimeout(preloadExportFont, 3000)
+    return () => window.clearTimeout(timer)
+  }, [])
 
   useEffect(() => {
     if (busyAction || !restoreExportFocusRef.current) {

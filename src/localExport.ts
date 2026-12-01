@@ -1,3 +1,4 @@
+import commonHanChars from './fontCommonHan.json'
 import html2canvas from 'html2canvas'
 import { jsPDF } from 'jspdf'
 import { buildPdfFileName, buildPrintDocument } from './printDocument'
@@ -26,27 +27,61 @@ const LONG_IMAGE_PAGE_GAP_PX = 16
 // 按页面实际排版位置，逐个画出背景、边框线、图片和真实文字（可选中、可复制）。
 // 中文字体使用开源的思源黑体 Noto Sans SC（SIL Open Font License，见 public/fonts/OFL.txt），只嵌入用到的字。
 // 排版和 PDF 用同一个字体文件，Windows / Mac 导出的换行位置一致。
-const VECTOR_FONT_URL = './fonts/NotoSansSC.ttf'
+// 平时用「常用字版」字体（约 2.8MB，含 GB2312 常用汉字 6763 个和全部英文、俄文、符号），
+// 只有单据里出现常用字以外的生僻字时，才改用完整字体（约 10MB）。国内网络访问 GitHub 慢，这样首次导出快很多。
+const VECTOR_FONT_FULL_URL = './fonts/NotoSansSC.ttf'
+const VECTOR_FONT_COMMON_URL = './fonts/NotoSansSC-common.ttf'
 const VECTOR_FONT_VFS_NAME = 'NotoSansSC.ttf'
 const VECTOR_FONT_CSS_FAMILY = 'PrintDesk Noto Sans SC'
 const VECTOR_FONT_PDF_NAME = 'NotoSansSC'
-const VECTOR_FONT_ABSOLUTE_URL =
-  typeof window === 'undefined' ? VECTOR_FONT_URL : new URL(VECTOR_FONT_URL, window.location.href).href
 const PX_TO_PT = 0.75
-export const VECTOR_EXPORT_STYLES = `
-  @font-face { font-family: "${VECTOR_FONT_CSS_FAMILY}"; src: url("${VECTOR_FONT_ABSOLUTE_URL}") format("truetype"); font-weight: 100 900; }
+const COMMON_HAN = new Set(Array.from(commonHanChars as string))
+const HAN_RE = /[\u3400-\u9fff\uf900-\ufaff]|[\ud840-\ud8bf][\udc00-\udfff]/gu
+
+function toAbsoluteUrl(url: string): string {
+  return typeof window === 'undefined' ? url : new URL(url, window.location.href).href
+}
+
+function buildVectorExportStyles(fontUrl: string): string {
+  return `
+  @font-face { font-family: "${VECTOR_FONT_CSS_FAMILY}"; src: url("${toAbsoluteUrl(fontUrl)}") format("truetype"); font-weight: 100 900; }
   *, *::before, *::after { font-family: "${VECTOR_FONT_CSS_FAMILY}", Arial, sans-serif !important; }
   *, *::before, *::after { letter-spacing: normal !important; }
   /* 预览时为适应窗口会把飞书模板页面缩小（zoom），导出时按原始尺寸排版，保证线条和文字比例正确。 */
   .official-page { zoom: 1 !important; }
 `
+}
 
-let vectorFontPromise: Promise<string> | null = null
+export const VECTOR_EXPORT_STYLES = buildVectorExportStyles(VECTOR_FONT_COMMON_URL)
 
-function loadVectorFontBase64(): Promise<string> {
-  if (!vectorFontPromise) {
-    vectorFontPromise = (async () => {
-      const response = await fetch(VECTOR_FONT_ABSOLUTE_URL)
+/** 单据里有没有常用字版字体里没有的生僻字。 */
+function needsFullFont(text: string): boolean {
+  for (const match of text.matchAll(HAN_RE)) {
+    if (!COMMON_HAN.has(match[0])) return true
+  }
+  return false
+}
+
+/** 准备导出用的页面：先用常用字版字体排版，发现生僻字再换完整字体重新排版。 */
+export async function prepareVectorExportFrame(
+  payload: PiPrintPayload,
+): Promise<{ frame: PreparedExportFrame; fontUrl: string }> {
+  const frame = await prepareExportFrame(payload, VECTOR_EXPORT_STYLES)
+  if (!needsFullFont(frame.document.body?.innerText ?? '')) {
+    return { frame, fontUrl: VECTOR_FONT_COMMON_URL }
+  }
+  frame.dispose()
+  const fullFrame = await prepareExportFrame(payload, buildVectorExportStyles(VECTOR_FONT_FULL_URL))
+  return { frame: fullFrame, fontUrl: VECTOR_FONT_FULL_URL }
+}
+
+const vectorFontPromises = new Map<string, Promise<string>>()
+
+function loadVectorFontBase64(fontUrl: string): Promise<string> {
+  let promise = vectorFontPromises.get(fontUrl)
+  if (!promise) {
+    promise = (async () => {
+      const response = await fetch(toAbsoluteUrl(fontUrl))
       if (!response.ok) {
         throw new Error('导出用的字体文件读取失败，请检查网络后重试。')
       }
@@ -58,16 +93,25 @@ function loadVectorFontBase64(): Promise<string> {
       }
       return window.btoa(binary)
     })().catch((error) => {
-      vectorFontPromise = null
+      vectorFontPromises.delete(fontUrl)
       throw error
     })
+    vectorFontPromises.set(fontUrl, promise)
   }
-  return vectorFontPromise
+  return promise
+}
+
+/** 插件打开后在后台先把常用字版字体下载好，点导出时就不用再等。失败也不影响使用。 */
+export function preloadExportFont(): void {
+  void loadVectorFontBase64(VECTOR_FONT_COMMON_URL).catch(() => undefined)
 }
 
 export async function buildVectorPdfBlob(payload: PiPrintPayload): Promise<Blob> {
-  const fontBase64 = await loadVectorFontBase64()
-  const frame = await prepareExportFrame(payload, VECTOR_EXPORT_STYLES)
+  const { frame, fontUrl } = await prepareVectorExportFrame(payload)
+  const fontBase64 = await loadVectorFontBase64(fontUrl).catch((error) => {
+    frame.dispose()
+    throw error
+  })
 
   try {
     const pages = getExportPages(frame.document)

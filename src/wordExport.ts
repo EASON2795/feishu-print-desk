@@ -26,12 +26,11 @@ import {
 } from 'docx'
 import type { ParagraphChild } from 'docx'
 import {
-  VECTOR_EXPORT_STYLES,
+  prepareVectorExportFrame,
   downloadBlob,
   fitImageBox,
   getExportPages,
   parseCssColor,
-  prepareExportFrame,
 } from './localExport'
 import { buildPdfFileName } from './printDocument'
 import type { PiPrintPayload } from './types'
@@ -54,7 +53,7 @@ export async function exportWordDocument(payload: PiPrintPayload): Promise<void>
 }
 
 export async function buildWordBlob(payload: PiPrintPayload): Promise<Blob> {
-  const frame = await prepareExportFrame(payload, VECTOR_EXPORT_STYLES)
+  const { frame } = await prepareVectorExportFrame(payload)
   try {
     const view = frame.document.defaultView
     if (!view) throw new Error('导出页面初始化失败，请重试。')
