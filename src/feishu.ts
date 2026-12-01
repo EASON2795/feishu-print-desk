@@ -1486,7 +1486,7 @@ function buildSnapshot(
 const LEGACY_HOST_WORKSPACE_KEY = 'template-workspace-v2'
 const HOST_WORKSPACE_MANIFEST_KEY = 'template-workspace-v3-manifest'
 const HOST_WORKSPACE_CHUNK_PREFIX = 'template-workspace-v3'
-const HOST_STORAGE_TIMEOUT_MS = 8000
+const HOST_STORAGE_TIMEOUT_MS = 12_000
 const HOST_STORAGE_CHUNK_SIZE = 24_000
 
 type HostWorkspaceManifest = {
@@ -1596,17 +1596,27 @@ async function setHostValue<T>(key: string, value: T): Promise<void> {
   throw lastError instanceof Error ? lastError : new Error('飞书存储响应超时。')
 }
 
+async function getHostValue(key: string): Promise<unknown> {
+  // 飞书存储偶尔一个分片响应慢：每个分片最多试 3 次，避免模板整体读不出来。
+  let lastError: unknown
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await withHostTimeout(bitable.bridge.getData<unknown>(key))
+    } catch (error) {
+      lastError = error
+      await new Promise((resolve) => window.setTimeout(resolve, 800 * (attempt + 1)))
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('飞书存储响应超时。')
+}
+
 async function loadV3HostWorkspace(): Promise<string | null> {
-  const rawManifest = await withHostTimeout(
-    bitable.bridge.getData<unknown>(HOST_WORKSPACE_MANIFEST_KEY),
-  )
+  const rawManifest = await getHostValue(HOST_WORKSPACE_MANIFEST_KEY)
   if (!isHostWorkspaceManifest(rawManifest)) return null
 
   const chunks: string[] = []
   for (let index = 0; index < rawManifest.chunks; index += 1) {
-    const value = await withHostTimeout(
-      bitable.bridge.getData<unknown>(hostWorkspaceChunkKey(rawManifest.bank, index)),
-    )
+    const value = await getHostValue(hostWorkspaceChunkKey(rawManifest.bank, index))
     if (typeof value !== 'string') throw new Error('飞书模板分片不完整。')
     chunks.push(value)
   }
@@ -1650,15 +1660,20 @@ async function saveV3HostWorkspace(serialized: string): Promise<void> {
 
 /** Template workspace stored by Feishu for this plugin in this Base (survives reloads). */
 export async function loadHostWorkspaceText(): Promise<string | null> {
+  let v3Error: unknown = null
   try {
     const value = await loadV3HostWorkspace()
     if (value) return value
-  } catch {
+  } catch (error) {
     // Fall back to the last complete v2 snapshot when a v3 write was interrupted.
+    v3Error = error
   }
 
-  const value = await withHostTimeout(bitable.bridge.getData<unknown>(LEGACY_HOST_WORKSPACE_KEY))
-  return typeof value === 'string' && value ? value : null
+  const value = await getHostValue(LEGACY_HOST_WORKSPACE_KEY)
+  if (typeof value === 'string' && value) return value
+  // 新格式读失败（多半是飞书响应慢）且没有旧格式备份：报错，不要当成“飞书里没有模板”。
+  if (v3Error) throw v3Error
+  return null
 }
 
 export function saveHostWorkspaceText(serialized: string): Promise<void> {
