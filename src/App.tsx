@@ -185,7 +185,7 @@ const MAX_STATIC_TEMPLATE_IMAGE_STORED_BYTES = 500 * 1024
 const MAX_STATIC_TEMPLATE_IMAGE_PIXELS = 4_000_000
 const MAX_STATIC_TEMPLATE_IMAGES_PER_TEMPLATE_BYTES = 1024 * 1024
 const CHROME_SCHEMA_TIMEOUT_MS = 3000
-const FEISHU_SELECTION_TIMEOUT_MS = 12_000
+const FEISHU_SELECTION_TIMEOUT_MS = 20_000
 const FEISHU_SCHEMA_TIMEOUT_MS = 12_000
 const DATA_SOURCE_CONFIRMATION_LABEL = '当前 Base 数据源确认'
 const FONT_OPTIONS = [
@@ -388,10 +388,24 @@ function App() {
     )
 
     try {
-      const nextSnapshot = await withTimeout(
-        loadPiSnapshot(activeTemplate),
-        FEISHU_SELECTION_TIMEOUT_MS,
-      )
+      // 飞书偶尔正忙（例如刚打开时在读写模板），一次超时就再试，最多 3 次。
+      let nextSnapshot: PiSnapshot | null = null
+      let lastLoadError: unknown = null
+      for (let attempt = 0; attempt < 3 && !nextSnapshot; attempt += 1) {
+        try {
+          nextSnapshot = await withTimeout(loadPiSnapshot(activeTemplate), FEISHU_SELECTION_TIMEOUT_MS)
+        } catch (loadError) {
+          lastLoadError = loadError
+          if (isStaleSelectionLoad()) return
+          if (attempt < 2) {
+            addDiagnosticEvent('warning', `读取飞书记录超时，正在重试（第 ${attempt + 2} 次）。`)
+            await new Promise((resolve) => window.setTimeout(resolve, 1500))
+          }
+        }
+      }
+      if (!nextSnapshot) {
+        throw lastLoadError instanceof Error ? lastLoadError : new Error('无法连接飞书插件容器。')
+      }
       if (isStaleSelectionLoad()) {
         return
       }
@@ -550,7 +564,11 @@ function App() {
           dataSourceRepairStartedRef.current = false
           templateWorkspaceRef.current = restored
           setTemplateWorkspace(restored)
-          persistWorkspaceToHost(mergedText)
+          // 合并结果和飞书里已有的一样时不要再整包上传（约 2MB）：
+          // 上传期间飞书连接很忙，读取勾选记录会超时，表现为“插件打开后没反应”。
+          if (JSON.stringify(restored.customTemplates) !== JSON.stringify(hostWorkspace.customTemplates)) {
+            persistWorkspaceToHost(mergedText)
+          }
           addDiagnosticEvent(
             'info',
             `已合并飞书和本机模板，共 ${restored.customTemplates.length} 个。`,
@@ -1659,7 +1677,7 @@ function App() {
           pendingRemoteImageCount={pendingRemoteImageCount}
           onRestoreBackup={(file) => void handleRestoreBackup(file)}
           search={templateSearch}
-          storageLabel={HOST_STORAGE_LABELS[hostStorageState]}
+          storageLabel={`${HOST_STORAGE_LABELS[hostStorageState]} · 版本 ${String(import.meta.env.VITE_BUILD_LABEL ?? '开发版')}`}
           storageTone={
             hostStorageState === 'error' || hostStorageState === 'unavailable'
               ? 'warn'

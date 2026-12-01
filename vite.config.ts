@@ -8,6 +8,19 @@ export default defineConfig(({ mode }) => {
 
   return {
     base: './',
+    define: {
+      // 界面上显示的版本号（北京时间的发布时间），方便确认飞书里打开的是不是最新版。
+      'import.meta.env.VITE_BUILD_LABEL': JSON.stringify(
+        new Date().toLocaleString('zh-CN', {
+          timeZone: 'Asia/Shanghai',
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        }),
+      ),
+    },
     publicDir: isChromeBuild ? 'chrome' : 'public',
     plugins: [react()],
     resolve: {
