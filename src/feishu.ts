@@ -1043,6 +1043,47 @@ async function findOwnerFieldId(table: ITable): Promise<string> {
   return ''
 }
 
+function cellValueToText(value: unknown): string {
+  const parts: string[] = []
+  const visit = (item: unknown, depth: number) => {
+    if (item === null || item === undefined || depth > 4) return
+    if (typeof item === 'string') {
+      if (item.trim()) parts.push(item)
+      return
+    }
+    if (typeof item === 'number' || typeof item === 'boolean') {
+      parts.push(String(item))
+      return
+    }
+    if (Array.isArray(item)) {
+      // 富文本片段（[{type:'text', text:'…'}, …]）直接拼接，其他多值用逗号分隔。
+      const isSegments = item.every(
+        (segment) => segment && typeof segment === 'object' && 'text' in (segment as Record<string, unknown>),
+      )
+      if (isSegments) {
+        const joined = item.map((segment) => String((segment as Record<string, unknown>).text ?? '')).join('')
+        if (joined.trim()) parts.push(joined)
+        return
+      }
+      item.forEach((child) => visit(child, depth + 1))
+      return
+    }
+    if (typeof item === 'object') {
+      const record = item as Record<string, unknown>
+      // 附件不当文字。
+      if ('token' in record && ('size' in record || 'type' in record) && 'name' in record) return
+      for (const key of ['text', 'name', 'value', 'value_extra']) {
+        if (key in record) {
+          visit(record[key], depth + 1)
+          return
+        }
+      }
+    }
+  }
+  visit(value, 0)
+  return parts.join(', ').trim()
+}
+
 async function safeGetCellString(table: ITable, fieldId: string, recordId: string): Promise<string> {
   try {
     const value = await table.getCellString(fieldId, recordId)
@@ -1057,10 +1098,12 @@ async function safeGetOfficialValue(
   fieldId: string,
   recordId: string,
 ): Promise<OfficialPrintValue> {
-  const [text, rawValue] = await Promise.all([
+  const [cellText, rawValue] = await Promise.all([
     safeGetCellString(table, fieldId, recordId),
     safeGetCellValue(table, fieldId, recordId),
   ])
+  // “查找引用”等字段偶尔读不到显示文字（飞书还在计算时会返回空），这时从原始值里取文字。
+  const text = cellText || cellValueToText(rawValue)
 
   const imageAttachments = extractImageAttachments(rawValue)
   const attachmentResult = imageAttachments.length
