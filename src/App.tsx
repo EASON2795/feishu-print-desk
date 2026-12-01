@@ -2157,20 +2157,59 @@ function PrinterBar({
         {status}
         {resolved ? ` · ${resolved.phone} · ${resolved.email}` : ''}
       </span>
+      {!settings.selectedId && !resolved && firstOwner && settings.profiles.length ? (
+        <label className="printer-bar-select">
+          <span>以后「{firstOwner}」的单据用</span>
+          <select
+            onChange={(event) => {
+              const id = event.target.value
+              if (!id) return
+              onChange({
+                ...settings,
+                profiles: settings.profiles.map((profile) =>
+                  profile.id === id
+                    ? {
+                        ...profile,
+                        ownerNames: [profile.ownerNames.trim(), firstOwner].filter(Boolean).join('，'),
+                      }
+                    : profile,
+                ),
+              })
+            }}
+            value=""
+          >
+            <option value="">选择打印人员…</option>
+            {settings.profiles.map((profile) => (
+              <option key={profile.id} value={profile.id}>
+                {profile.name || '未命名'}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
       <button className="batch-link" onClick={onToggle} type="button">
         {open ? '收起' : '管理打印人员'}
       </button>
-      {open ? <PrinterEditor onChange={onChange} onClose={onToggle} settings={settings} /> : null}
+      {open ? (
+        <PrinterEditor
+          currentOwner={firstOwner}
+          onChange={onChange}
+          onClose={onToggle}
+          settings={settings}
+        />
+      ) : null}
     </section>
   )
 }
 
 function PrinterEditor({
   settings,
+  currentOwner,
   onChange,
   onClose,
 }: {
   settings: PrinterSettings
+  currentOwner: string
   onChange: (next: PrinterSettings) => void
   onClose: () => void
 }) {
@@ -2193,7 +2232,7 @@ function PrinterEditor({
           <input onChange={(event) => updateDraft(index, 'name', event.target.value)} placeholder="名字" value={profile.name} />
           <input
             onChange={(event) => updateDraft(index, 'ownerNames', event.target.value)}
-            placeholder="如：Jenny"
+            placeholder={currentOwner ? `如：${currentOwner}` : '飞书里“负责人”的名字'}
             value={profile.ownerNames}
           />
           <input onChange={(event) => updateDraft(index, 'phone', event.target.value)} placeholder="+86-..." value={profile.phone} />
@@ -2232,6 +2271,10 @@ function PrinterEditor({
           保存
         </button>
       </div>
+      <p className="printer-editor-note">
+        “对应负责人”要填飞书表格里“负责人”一栏显示的名字
+        {currentOwner ? `（当前这条单据的负责人是「${currentOwner}」）` : ''}，填对了就会自动选人。
+      </p>
       <p className="printer-editor-note">
         模板表头里写死的同事电话、邮箱会自动换成当前打印人员的；新模板也可以直接写 {'{{打印人员}}'}、{'{{打印人员电话}}'}、
         {'{{打印人员邮箱}}'}。

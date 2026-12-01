@@ -761,6 +761,11 @@ async function loadOfficialDocuments(
       const items = sortItems(
         buildCanonicalItems(itemRows, linkedRecordIds, recordId, template.itemFields),
       )
+      // 整行都是空的（没有任何字段内容、也没有明细）：多半是误勾选的空白行，打印会多出一页空白，直接跳过。
+      if (!linkedRecordIds.length && isBlankOfficialData(official)) {
+        return null
+      }
+
       const title = fields.invoiceNo || recordId
       fields.invoiceNo ||= title
 
@@ -777,7 +782,27 @@ async function loadOfficialDocuments(
     }),
   )
 
-  return documents
+  const kept = documents.filter((document): document is NonNullable<typeof document> => document !== null)
+  const skipped = documents.length - kept.length
+  if (skipped > 0) {
+    issues.push({
+      severity: kept.length ? 'warning' : 'blocker',
+      code: 'blank-records-skipped',
+      message: kept.length
+        ? `勾选的记录里有 ${skipped} 条是空白行（所有字段都没填），已自动跳过，不会打印出空白页。`
+        : '勾选的记录都是空白行（所有字段都没填），请勾选有内容的记录。',
+    })
+  }
+  return kept
+}
+
+function isBlankOfficialData(official: OfficialPrintDocumentData): boolean {
+  const hasContent = (value: OfficialPrintValue | undefined) =>
+    Boolean(value && (value.text.trim() || value.imageUrls?.length))
+  return (
+    !Object.values(official.fields).some(hasContent) &&
+    !Object.values(official.itemGroups).some((rows) => rows.some((row) => Object.values(row).some(hasContent)))
+  )
 }
 
 function buildCanonicalMainFields(
