@@ -152,8 +152,23 @@ export function applyPrinterProfileToText(
       result = result.replace(new RegExp(escapeRegExp(otherEmail), 'gi'), profile.email.trim())
     }
   }
+
+  // 表头联系方式行（同一行里既有邮箱又有手机号，如 “Tel: +86-135… Email: sale01@…”）：
+  // 不管原来写的是谁，都换成当前打印人员的，不需要先把原来那个人也录成打印人员。
+  // 只有电话、没有邮箱的行（如公司地址电话、委托代理人电话）不动。
+  const email = profile.email.trim()
+  if (EMAIL_RE.test(result)) {
+    if (email) result = result.replace(EMAIL_RE_GLOBAL, email)
+    if (targetDigits.length === 11) {
+      result = result.replace(MOBILE_RE_GLOBAL, targetDigits)
+    }
+  }
   return result
 }
+
+const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/
+const EMAIL_RE_GLOBAL = new RegExp(EMAIL_RE.source, 'g')
+const MOBILE_RE_GLOBAL = /(?<!\d)1[3-9]\d{9}(?!\d)/g
 
 export function getPrinterFieldValue(leafName: string, profile: PrinterProfile | null): string | null {
   if (!profile) return null

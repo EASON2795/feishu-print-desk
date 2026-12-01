@@ -222,6 +222,7 @@ function App() {
   const [message, setMessage] = useState<string | null>(null)
   const [templateSaveError, setTemplateSaveError] = useState<string | null>(null)
   const hostStorageAvailableRef = useRef(false)
+  const hostSaveFailedRef = useRef(false)
   const [hostStorageState, setHostStorageState] = useState<
     'checking' | 'ready' | 'saving' | 'saved' | 'error' | 'unavailable'
   >(isChromeExtension ? 'unavailable' : 'checking')
@@ -1062,10 +1063,12 @@ function App() {
     setHostStorageState('saving')
     saveHostWorkspaceText(serialized).then(
       () => {
+        hostSaveFailedRef.current = false
         setHostStorageState('saved')
         setTemplateSaveError(null)
       },
       (error) => {
+        hostSaveFailedRef.current = true
         const storageMessage = `模板没有同步到飞书：${error instanceof Error ? error.message : '未知错误'}。刷新前请先点“备份模板”。`
         setHostStorageState('error')
         setTemplateSaveError(storageMessage)
@@ -1080,7 +1083,14 @@ function App() {
       const serialized = saveTemplateWorkspace(nextWorkspace, {
         requireLocal: !hostStorageAvailableRef.current,
       })
-      persistWorkspaceToHost(serialized)
+      // 只是切换了当前模板（模板内容没变）时不必把全部模板（约 2MB）重新上传到飞书，
+      // 否则每点一次模板都要整包写一遍，飞书一慢就会显示“同步飞书失败”。
+      const onlyActiveChanged =
+        nextWorkspace.customTemplates === templateWorkspaceRef.current?.customTemplates &&
+        !hostSaveFailedRef.current
+      if (!onlyActiveChanged) {
+        persistWorkspaceToHost(serialized)
+      }
       setTemplateSaveError(null)
       templateWorkspaceRef.current = nextWorkspace
       setTemplateWorkspace(nextWorkspace)

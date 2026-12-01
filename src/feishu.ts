@@ -1581,8 +1581,19 @@ function hostWorkspaceChunkKey(bank: HostWorkspaceManifest['bank'], index: numbe
 }
 
 async function setHostValue<T>(key: string, value: T): Promise<void> {
-  const ok = await withHostTimeout(bitable.bridge.setData<T>(key, value))
-  if (ok === false) throw new Error('飞书拒绝保存模板数据。')
+  // 飞书偶尔响应慢：每个分片最多试 3 次，避免一次超时就整体失败。
+  let lastError: unknown
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const ok = await withHostTimeout(bitable.bridge.setData<T>(key, value))
+      if (ok === false) throw new Error('飞书拒绝保存模板数据。')
+      return
+    } catch (error) {
+      lastError = error
+      await new Promise((resolve) => window.setTimeout(resolve, 800 * (attempt + 1)))
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('飞书存储响应超时。')
 }
 
 async function loadV3HostWorkspace(): Promise<string | null> {
@@ -1620,9 +1631,9 @@ async function saveV3HostWorkspace(serialized: string): Promise<void> {
       encoded.payload.slice(index * HOST_STORAGE_CHUNK_SIZE, (index + 1) * HOST_STORAGE_CHUNK_SIZE),
   )
 
-  for (let start = 0; start < chunks.length; start += 4) {
+  for (let start = 0; start < chunks.length; start += 2) {
     await Promise.all(
-      chunks.slice(start, start + 4).map((chunk, offset) =>
+      chunks.slice(start, start + 2).map((chunk, offset) =>
         setHostValue(hostWorkspaceChunkKey(bank, start + offset), chunk),
       ),
     )
