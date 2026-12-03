@@ -66,6 +66,7 @@ import {
   getWorkspaceSavedAt,
   countWorkspaceTemplates,
   mergeTemplateWorkspaces,
+  clearDeletedTemplates,
   type TemplateWorkspace,
 } from './templateStore'
 import { importTemplateFromText } from './templateImport'
@@ -1416,13 +1417,17 @@ function App() {
       const restored = loadTemplateWorkspace(text)
       const current = templateWorkspaceRef.current ?? templateWorkspace
       const existingIds = new Set(current.customTemplates.map((template) => template.id))
-      const added = restored.customTemplates.filter((template) => !existingIds.has(template.id))
+      // 恢复的模板记为「刚刚修改」，这样别的电脑上的删除记录不会再把它们删掉。
+      const restoredAt = new Date().toISOString()
+      const added = restored.customTemplates
+        .filter((template) => !existingIds.has(template.id))
+        .map((template) => ({ ...template, updatedAt: restoredAt }))
       if (!added.length) {
         setTemplateNotice('备份里的模板都已经存在，没有新增。')
         return
       }
       dataSourceRepairStartedRef.current = false
-      if (commitTemplateWorkspace({ ...current, customTemplates: [...current.customTemplates, ...added] })) {
+      if (commitTemplateWorkspace(clearDeletedTemplates({ ...current, customTemplates: [...current.customTemplates, ...added] }, added.map((template) => template.id)))) {
         setTemplateNotice(`已从备份恢复 ${added.length} 个模板。`)
       }
     } catch (error) {

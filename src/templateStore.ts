@@ -25,6 +25,8 @@ export type TemplateWorkspace = {
   customTemplates: PrintTemplate[]
   retiredActiveTemplateId?: string
   recoveredOfficialRendererTemplateIds?: string[]
+  /** 已删除模板的记录（模板 id → 删除时间）。多台电脑合并时，删掉的模板不会再被别的电脑的缓存加回来。 */
+  deletedTemplates?: Record<string, number>
 }
 
 type StoredWorkspace = Partial<TemplateWorkspace>
@@ -115,9 +117,13 @@ export function loadTemplateWorkspace(serializedOverride?: string | null): Templ
         ? storedActiveTemplateId
         : undefined)
 
+    const deletedTemplates = parseDeletedTemplates(parsed.deletedTemplates)
     return {
       activeTemplateId: hasStoredTemplate ? storedActiveTemplateId : fallback.activeTemplateId,
-      customTemplates,
+      customTemplates: deletedTemplates
+        ? customTemplates.filter((template) => !isDeletedAfterEdit(template, deletedTemplates))
+        : customTemplates,
+      deletedTemplates,
       retiredActiveTemplateId,
       recoveredOfficialRendererTemplateIds: recoveredOfficialRendererTemplateIds.length
         ? recoveredOfficialRendererTemplateIds
@@ -133,6 +139,7 @@ export function serializeTemplateWorkspace(workspace: TemplateWorkspace): string
     activeTemplateId: workspace.activeTemplateId,
     customTemplates: workspace.customTemplates,
     retiredActiveTemplateId: workspace.retiredActiveTemplateId,
+    deletedTemplates: workspace.deletedTemplates,
     savedAt: Date.now(),
   })
 }
@@ -148,7 +155,9 @@ export function mergeTemplateWorkspaces(
 ): TemplateWorkspace {
   const byId = new Map<string, PrintTemplate>()
   const orderedIds: string[] = []
+  const deletedTemplates = combineDeletedTemplates(preferred.deletedTemplates, fallback.deletedTemplates)
   for (const template of [...preferred.customTemplates, ...fallback.customTemplates]) {
+    if (deletedTemplates && isDeletedAfterEdit(template, deletedTemplates)) continue
     const current = byId.get(template.id)
     if (!current) {
       byId.set(template.id, template)
@@ -177,6 +186,7 @@ export function mergeTemplateWorkspaces(
   return {
     activeTemplateId,
     customTemplates,
+    deletedTemplates,
     retiredActiveTemplateId:
       preferred.retiredActiveTemplateId ?? fallback.retiredActiveTemplateId,
     recoveredOfficialRendererTemplateIds: Array.from(
@@ -236,6 +246,7 @@ export function removeCustomTemplate(
 
   return {
     ...workspace,
+    deletedTemplates: { ...(workspace.deletedTemplates ?? {}), [templateId]: Date.now() },
     activeTemplateId,
     customTemplates,
   }
@@ -514,4 +525,41 @@ function cloneDesignOverrides(overrides: PrintTemplate['designOverrides']) {
   }
 
   return structuredClone(overrides)
+}
+
+function parseDeletedTemplates(value: unknown): Record<string, number> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const result: Record<string, number> = {}
+  for (const [id, deletedAt] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof deletedAt === 'number' && Number.isFinite(deletedAt)) result[id] = deletedAt
+  }
+  return Object.keys(result).length ? result : undefined
+}
+
+function combineDeletedTemplates(
+  a: Record<string, number> | undefined,
+  b: Record<string, number> | undefined,
+): Record<string, number> | undefined {
+  if (!a && !b) return undefined
+  const result: Record<string, number> = { ...(b ?? {}) }
+  for (const [id, deletedAt] of Object.entries(a ?? {})) {
+    result[id] = Math.max(result[id] ?? 0, deletedAt)
+  }
+  return result
+}
+
+/** 模板在删除之后没有再被修改过，就算已删除（删除后又重新编辑/恢复的模板保留）。 */
+function isDeletedAfterEdit(template: PrintTemplate, deletedTemplates: Record<string, number>): boolean {
+  const deletedAt = deletedTemplates[template.id]
+  if (deletedAt === undefined) return false
+  const updatedAt = Date.parse(template.updatedAt)
+  return !Number.isFinite(updatedAt) || updatedAt <= deletedAt
+}
+
+/** 从备份恢复或重新导入时，去掉这些模板的删除记录，让它们正常回来。 */
+export function clearDeletedTemplates(workspace: TemplateWorkspace, templateIds: string[]): TemplateWorkspace {
+  if (!workspace.deletedTemplates) return workspace
+  const next = { ...workspace.deletedTemplates }
+  templateIds.forEach((id) => delete next[id])
+  return { ...workspace, deletedTemplates: Object.keys(next).length ? next : undefined }
 }
