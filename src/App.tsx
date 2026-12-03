@@ -2443,10 +2443,13 @@ function TemplateSidebar({
   // 多选模式：勾选多个模板后一次删除。
   const [isSelecting, setIsSelecting] = useState(false)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
-  useEffect(() => {
+  // 批量删除完成后退出多选（按 React 推荐的“渲染时比较上一次的值”写法，不用 effect）。
+  const [seenBulkDeleteSignal, setSeenBulkDeleteSignal] = useState(bulkDeleteDoneSignal)
+  if (seenBulkDeleteSignal !== bulkDeleteDoneSignal) {
+    setSeenBulkDeleteSignal(bulkDeleteDoneSignal)
     setIsSelecting(false)
     setSelectedIds(new Set())
-  }, [bulkDeleteDoneSignal])
+  }
   const existingIds = new Set(templates.map((template) => template.id))
   const selectedCount = Array.from(selectedIds).filter((id) => existingIds.has(id)).length
   const allVisibleSelected =
