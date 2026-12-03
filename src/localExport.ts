@@ -66,32 +66,134 @@ function needsFullFont(text: string): boolean {
 export async function prepareVectorExportFrame(
   payload: PiPrintPayload,
 ): Promise<{ frame: PreparedExportFrame; fontUrl: string }> {
-  const frame = await prepareExportFrame(payload, VECTOR_EXPORT_STYLES)
+  const frame = await prepareExportFrame(payload, buildVectorExportStyles(getFontCssUrl(VECTOR_FONT_COMMON_URL)))
   if (!needsFullFont(frame.document.body?.innerText ?? '')) {
     return { frame, fontUrl: VECTOR_FONT_COMMON_URL }
   }
   frame.dispose()
-  const fullFrame = await prepareExportFrame(payload, buildVectorExportStyles(VECTOR_FONT_FULL_URL))
+  const fullFrame = await prepareExportFrame(payload, buildVectorExportStyles(getFontCssUrl(VECTOR_FONT_FULL_URL)))
   return { frame: fullFrame, fontUrl: VECTOR_FONT_FULL_URL }
 }
 
-const vectorFontPromises = new Map<string, Promise<string>>()
+// ---- 导出用字体的下载 ----
+// 2026-12-03：同事电脑访问 GitHub 很慢，字体（约 2.8MB）下载会卡住不动，
+// 以前没有超时，PDF 就一直显示“导出中”（Word 不需要字体文件，所以正常）。
+// 现在：先从插件自己的地址下载，8 秒还没下完就同时从国内能访问的镜像（jsDelivr）下载，谁先下完用谁；
+// 30 秒内一个字节都没收到、或总共超过 90 秒，就放弃，改用“图片版 PDF”导出，保证一定能导出。
+const FONT_MIRROR_BASES = [
+  'https://fastly.jsdelivr.net/gh/EASON2795/feishu-print-desk@main/public/',
+  'https://cdn.jsdelivr.net/gh/EASON2795/feishu-print-desk@main/public/',
+  'https://gcore.jsdelivr.net/gh/EASON2795/feishu-print-desk@main/public/',
+]
+const FONT_MIRROR_DELAY_MS = 8_000
+const FONT_STALL_TIMEOUT_MS = 30_000
+const FONT_TOTAL_TIMEOUT_MS = 90_000
 
-function loadVectorFontBase64(fontUrl: string): Promise<string> {
+type LoadedFont = { base64: string; blobUrl: string }
+const vectorFontPromises = new Map<string, Promise<LoadedFont>>()
+const loadedFonts = new Map<string, LoadedFont>()
+
+/** 排版用的字体地址：已经下载好的用本机副本（不用再下载，也保证排版和 PDF 用同一个字体）。 */
+function getFontCssUrl(fontUrl: string): string {
+  return loadedFonts.get(fontUrl)?.blobUrl ?? toAbsoluteUrl(fontUrl)
+}
+
+function fontSourceUrls(fontUrl: string): string[] {
+  const relative = fontUrl.replace(/^\.\//, '')
+  return [toAbsoluteUrl(fontUrl), ...FONT_MIRROR_BASES.map((base) => base + relative)]
+}
+
+async function downloadFontBytes(url: string, signal: AbortSignal): Promise<Uint8Array> {
+  const stall = new AbortController()
+  const onAbort = () => stall.abort()
+  signal.addEventListener('abort', onAbort, { once: true })
+  let stallTimer = window.setTimeout(() => stall.abort(), FONT_STALL_TIMEOUT_MS)
+  const resetStall = () => {
+    window.clearTimeout(stallTimer)
+    stallTimer = window.setTimeout(() => stall.abort(), FONT_STALL_TIMEOUT_MS)
+  }
+  try {
+    const response = await fetch(url, { mode: 'cors', credentials: 'omit', signal: stall.signal })
+    if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`)
+    const reader = response.body.getReader()
+    const chunks: Uint8Array[] = []
+    let size = 0
+    while (true) {
+      const result = await reader.read()
+      if (result.done) break
+      chunks.push(result.value)
+      size += result.value.byteLength
+      resetStall()
+    }
+    const bytes = new Uint8Array(size)
+    let offset = 0
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset)
+      offset += chunk.byteLength
+    }
+    // TrueType 字体开头是 00 01 00 00；防止镜像返回错误页面被当成字体。
+    if (size < 1000 || bytes[0] !== 0 || bytes[1] !== 1) throw new Error('not a font')
+    return bytes
+  } finally {
+    window.clearTimeout(stallTimer)
+    signal.removeEventListener('abort', onAbort)
+  }
+}
+
+function fetchFontFromAnySource(fontUrl: string): Promise<Uint8Array> {
+  const sources = fontSourceUrls(fontUrl)
+  const controller = new AbortController()
+  return new Promise<Uint8Array>((resolve, reject) => {
+    let settled = false
+    let pending = 0
+    let mirrorsStarted = false
+    const timers: number[] = []
+    const finish = (error: Error | null, bytes?: Uint8Array) => {
+      if (settled) return
+      settled = true
+      timers.forEach((timer) => window.clearTimeout(timer))
+      controller.abort()
+      if (bytes) resolve(bytes)
+      else reject(error)
+    }
+    const start = (url: string) => {
+      pending += 1
+      downloadFontBytes(url, controller.signal).then(
+        (bytes) => finish(null, bytes),
+        () => {
+          pending -= 1
+          if (!mirrorsStarted) startMirrors()
+          else if (pending === 0) finish(new Error('导出用的字体文件下载失败。'))
+        },
+      )
+    }
+    const startMirrors = () => {
+      if (mirrorsStarted || settled) return
+      mirrorsStarted = true
+      sources.slice(1).forEach(start)
+    }
+    start(sources[0])
+    timers.push(window.setTimeout(startMirrors, FONT_MIRROR_DELAY_MS))
+    timers.push(window.setTimeout(() => finish(new Error('导出用的字体文件下载超时。')), FONT_TOTAL_TIMEOUT_MS))
+  })
+}
+
+export function loadVectorFont(fontUrl: string): Promise<LoadedFont> {
   let promise = vectorFontPromises.get(fontUrl)
   if (!promise) {
     promise = (async () => {
-      const response = await fetch(toAbsoluteUrl(fontUrl))
-      if (!response.ok) {
-        throw new Error('导出用的字体文件读取失败，请检查网络后重试。')
-      }
-      const bytes = new Uint8Array(await response.arrayBuffer())
+      const bytes = await fetchFontFromAnySource(fontUrl)
       let binary = ''
       const chunkSize = 0x8000
       for (let offset = 0; offset < bytes.length; offset += chunkSize) {
         binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize))
       }
-      return window.btoa(binary)
+      const loaded = {
+        base64: window.btoa(binary),
+        blobUrl: URL.createObjectURL(new Blob([bytes.buffer as ArrayBuffer], { type: 'font/ttf' })),
+      }
+      loadedFonts.set(fontUrl, loaded)
+      return loaded
     })().catch((error) => {
       vectorFontPromises.delete(fontUrl)
       throw error
@@ -103,15 +205,19 @@ function loadVectorFontBase64(fontUrl: string): Promise<string> {
 
 /** 插件打开后在后台先把常用字版字体下载好，点导出时就不用再等。失败也不影响使用。 */
 export function preloadExportFont(): void {
-  void loadVectorFontBase64(VECTOR_FONT_COMMON_URL).catch(() => undefined)
+  void loadVectorFont(VECTOR_FONT_COMMON_URL).catch(() => undefined)
 }
 
 export async function buildVectorPdfBlob(payload: PiPrintPayload): Promise<Blob> {
-  const { frame, fontUrl } = await prepareVectorExportFrame(payload)
-  const fontBase64 = await loadVectorFontBase64(fontUrl).catch((error) => {
+  // 先把字体下载好再排版，排版和 PDF 用同一份字体，文字位置才对得上。
+  await loadVectorFont(VECTOR_FONT_COMMON_URL)
+  let { frame, fontUrl } = await prepareVectorExportFrame(payload)
+  if (fontUrl !== VECTOR_FONT_COMMON_URL && !loadedFonts.has(fontUrl)) {
     frame.dispose()
-    throw error
-  })
+    await loadVectorFont(fontUrl)
+    ;({ frame, fontUrl } = await prepareVectorExportFrame(payload))
+  }
+  const fontBase64 = (await loadVectorFont(fontUrl)).base64
 
   try {
     const pages = getExportPages(frame.document)
@@ -387,13 +493,20 @@ function isWhite(color: Rgba): boolean {
   return color.r > 250 && color.g > 250 && color.b > 250
 }
 
-export async function exportVectorPdf(payload: PiPrintPayload): Promise<void> {
+/** 返回 'vector'（文字可选中）或 'image'（字体下载不了时改用的图片版 PDF）。 */
+export async function exportVectorPdf(payload: PiPrintPayload): Promise<'vector' | 'image'> {
+  let blob: Blob
   try {
-    const blob = await buildVectorPdfBlob(payload)
-    downloadBlob(blob, buildPdfFileName(payload))
+    blob = await buildVectorPdfBlob(payload)
   } catch (error) {
+    if (error instanceof Error && error.message.startsWith('导出用的字体文件')) {
+      await exportPdf(payload)
+      return 'image'
+    }
     throw normalizeExportError(error, 'PDF 导出失败，请重试。')
   }
+  downloadBlob(blob, buildPdfFileName(payload))
+  return 'vector'
 }
 
 type PreparedExportFrame = {

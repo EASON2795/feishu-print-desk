@@ -917,7 +917,13 @@ function App() {
 
     await runOutputAction('export-pdf', async () => {
       // 本地测试版：在页面内直接生成文字可选中的 PDF（矢量文字），不需要弹出窗口，也不再是截图。
-      await exportVectorPdf(printPayload)
+      const kind = await exportVectorPdf(printPayload)
+      if (kind === 'image') {
+        setTemplateNotice('PDF 已生成，已开始下载。这台电脑下载导出字体太慢，这次导出的是图片版 PDF（文字不能选中复制，打印效果一样）。')
+        addDiagnosticEvent('warning', '导出字体下载超时，已改用图片版 PDF。')
+        void notifyHost('PDF 已生成，已开始下载。')
+        return
+      }
       setTemplateNotice('PDF 已生成，已开始下载（文字可选中、可复制）。')
       void notifyHost('PDF 已生成，已开始下载。')
     })
