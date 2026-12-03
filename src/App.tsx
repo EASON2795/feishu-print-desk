@@ -265,6 +265,8 @@ function App() {
   const [bridgedTemplate, setBridgedTemplate] = useState<PrintTemplate | null>(null)
   const [editingTemplate, setEditingTemplate] = useState<PrintTemplate | null>(null)
   const [pendingDeleteTemplate, setPendingDeleteTemplate] = useState<PrintTemplate | null>(null)
+  const [pendingBulkDelete, setPendingBulkDelete] = useState<PrintTemplate[] | null>(null)
+  const [bulkDeleteDoneSignal, setBulkDeleteDoneSignal] = useState(0)
   const [templateNotice, setTemplateNotice] = useState<string | null>(null)
   const [templateImportNotice, setTemplateImportNotice] = useState<TemplateImportNotice | null>(null)
   const [templateImportProgress, setTemplateImportProgress] =
@@ -1283,23 +1285,34 @@ function App() {
   }
 
   function handleDeleteTemplate(templateId: string) {
-    const template = templateWorkspace.customTemplates.find((current) => current.id === templateId)
-    if (!template || template.isBuiltIn) {
+    return handleDeleteTemplates([templateId])
+  }
+
+  // 一次删除一个或多个模板：只保存一次，飞书里也只上传一次。
+  function handleDeleteTemplates(templateIds: string[]) {
+    const templatesToDelete = templateIds
+      .map((id) => templateWorkspace.customTemplates.find((current) => current.id === id))
+      .filter((template): template is PrintTemplate => Boolean(template && !template.isBuiltIn))
+    if (!templatesToDelete.length) {
       setMessage('系统测试模板不能删除；可以复制后修改自己的副本。')
       return false
     }
 
-    const deletingEffectiveTemplate = activeTemplate.id === templateId
-    const nextWorkspace = removeCustomTemplate(templateWorkspace, templateId)
+    const deletedIds = new Set(templatesToDelete.map((template) => template.id))
+    const deletingEffectiveTemplate = deletedIds.has(activeTemplate.id)
+    const nextWorkspace = templatesToDelete.reduce(
+      (workspace, template) => removeCustomTemplate(workspace, template.id),
+      templateWorkspace,
+    )
     if (nextWorkspace === templateWorkspace || !commitTemplateWorkspace(nextWorkspace)) {
       return false
     }
 
-    if (editingTemplate?.id === templateId) {
+    if (editingTemplate && deletedIds.has(editingTemplate.id)) {
       setEditingTemplate(null)
     }
 
-    if (bridgedTemplate?.id === templateId) {
+    if (bridgedTemplate && deletedIds.has(bridgedTemplate.id)) {
       setBridgedTemplate(null)
     }
 
@@ -1309,9 +1322,33 @@ function App() {
       setIsLoading(!isChromeExtension)
     }
 
-    setTemplateNotice(`已删除自定义模板「${template.name}」。`)
-    addDiagnosticEvent('info', `已删除自定义模板「${template.name}」。`)
+    const notice =
+      templatesToDelete.length === 1
+        ? `已删除自定义模板「${templatesToDelete[0].name}」。`
+        : `已删除 ${templatesToDelete.length} 个模板：${templatesToDelete.map((template) => template.name).join('、')}。`
+    setTemplateNotice(notice)
+    addDiagnosticEvent('info', notice)
     return true
+  }
+
+  function requestBulkDeleteTemplates(templateIds: string[]) {
+    if (templateImportInFlightRef.current) {
+      return
+    }
+    const selected = templateIds
+      .map((id) => templateWorkspace.customTemplates.find((current) => current.id === id))
+      .filter((template): template is PrintTemplate => Boolean(template && !template.isBuiltIn))
+    if (selected.length) {
+      setPendingBulkDelete(selected)
+    }
+  }
+
+  function confirmBulkDelete() {
+    if (!pendingBulkDelete || !handleDeleteTemplates(pendingBulkDelete.map((template) => template.id))) {
+      return
+    }
+    setPendingBulkDelete(null)
+    setBulkDeleteDoneSignal((value) => value + 1)
   }
 
   function requestDeleteTemplate(template: PrintTemplate, trigger: HTMLButtonElement) {
@@ -1686,6 +1723,8 @@ function App() {
           isTemplateImporting={isTemplateImporting}
           onCollapse={() => setIsControlPanelCollapsed(true)}
           onDeleteTemplate={requestDeleteTemplate}
+          onBulkDeleteTemplates={requestBulkDeleteTemplates}
+          bulkDeleteDoneSignal={bulkDeleteDoneSignal}
           onImportTemplateFiles={(files) => void handleImportTemplateFiles(files)}
           onNewTemplate={handleNewTemplate}
           onSearchChange={setTemplateSearch}
@@ -2125,7 +2164,14 @@ function App() {
         <TemplateDeleteDialog
           onCancel={cancelTemplateDelete}
           onConfirm={confirmTemplateDelete}
-          template={pendingDeleteTemplate}
+          templates={[pendingDeleteTemplate]}
+        />
+      ) : null}
+      {pendingBulkDelete ? (
+        <TemplateDeleteDialog
+          onCancel={() => setPendingBulkDelete(null)}
+          onConfirm={confirmBulkDelete}
+          templates={pendingBulkDelete}
         />
       ) : null}
       {templateNotice ? (
@@ -2344,6 +2390,8 @@ function TemplateSidebar({
   isTemplateImporting,
   onCollapse,
   onDeleteTemplate,
+  onBulkDeleteTemplates,
+  bulkDeleteDoneSignal,
   onImportTemplateFiles,
   onNewTemplate,
   onSearchChange,
@@ -2369,6 +2417,8 @@ function TemplateSidebar({
 
   onCollapse: () => void
   onDeleteTemplate: (template: PrintTemplate, trigger: HTMLButtonElement) => void
+  onBulkDeleteTemplates: (templateIds: string[]) => void
+  bulkDeleteDoneSignal: number
   onImportTemplateFiles: (files: File[]) => void
   onNewTemplate: () => void
   onSearchChange: (value: string) => void
@@ -2389,6 +2439,50 @@ function TemplateSidebar({
     : templates
   const visibleCustomTemplates = visibleTemplates.filter((template) => !template.isBuiltIn)
   const visibleBuiltInTemplates = visibleTemplates.filter((template) => template.isBuiltIn)
+
+  // 多选模式：勾选多个模板后一次删除。
+  const [isSelecting, setIsSelecting] = useState(false)
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
+  useEffect(() => {
+    setIsSelecting(false)
+    setSelectedIds(new Set())
+  }, [bulkDeleteDoneSignal])
+  const existingIds = new Set(templates.map((template) => template.id))
+  const selectedCount = Array.from(selectedIds).filter((id) => existingIds.has(id)).length
+  const allVisibleSelected =
+    visibleCustomTemplates.length > 0 && visibleCustomTemplates.every((template) => selectedIds.has(template.id))
+  const toggleSelected = (templateId: string) =>
+    setSelectedIds((current) => {
+      const next = new Set(current)
+      if (next.has(templateId)) next.delete(templateId)
+      else next.add(templateId)
+      return next
+    })
+  const exitSelecting = () => {
+    setIsSelecting(false)
+    setSelectedIds(new Set())
+  }
+
+  const renderSelectableRow = (template: PrintTemplate) => (
+    <div className="template-nav-row" key={template.id}>
+      <label
+        className={
+          selectedIds.has(template.id)
+            ? 'template-nav-item template-nav-select template-nav-select-checked'
+            : 'template-nav-item template-nav-select'
+        }
+        title={`${DOCUMENT_KIND_LABELS[template.documentKind]} · ${template.name}`}
+      >
+        <input
+          checked={selectedIds.has(template.id)}
+          disabled={isTemplateImporting}
+          onChange={() => toggleSelected(template.id)}
+          type="checkbox"
+        />
+        <span>{template.name}</span>
+      </label>
+    </div>
+  )
 
   const renderTemplateRow = (template: PrintTemplate) => (
     <div className="template-nav-row" key={template.id}>
@@ -2453,10 +2547,49 @@ function TemplateSidebar({
           <div className="template-nav-heading">
             <span>我的模板</span>
             <small>{visibleCustomTemplates.length}</small>
+            {visibleCustomTemplates.length ? (
+              <button
+                className="template-nav-select-toggle"
+                disabled={isTemplateImporting}
+                onClick={() => (isSelecting ? exitSelecting() : setIsSelecting(true))}
+                title={isSelecting ? '退出多选' : '勾选多个模板，一次删除'}
+                type="button"
+              >
+                {isSelecting ? '完成' : '多选'}
+              </button>
+            ) : null}
           </div>
+          {isSelecting ? (
+            <div className="template-bulk-bar" role="group" aria-label="批量操作">
+              <span>已选 {selectedCount} 个</span>
+              <button
+                disabled={isTemplateImporting}
+                onClick={() =>
+                  setSelectedIds((current) => {
+                    const next = new Set(current)
+                    visibleCustomTemplates.forEach((template) =>
+                      allVisibleSelected ? next.delete(template.id) : next.add(template.id),
+                    )
+                    return next
+                  })
+                }
+                type="button"
+              >
+                {allVisibleSelected ? '全不选' : '全选'}
+              </button>
+              <button
+                className="template-bulk-delete"
+                disabled={isTemplateImporting || selectedCount === 0}
+                onClick={() => onBulkDeleteTemplates(Array.from(selectedIds).filter((id) => existingIds.has(id)))}
+                type="button"
+              >
+                删除所选
+              </button>
+            </div>
+          ) : null}
           <div className="template-nav-list">
             {visibleCustomTemplates.length ? (
-              visibleCustomTemplates.map(renderTemplateRow)
+              visibleCustomTemplates.map(isSelecting ? renderSelectableRow : renderTemplateRow)
             ) : (
               <p className="template-nav-empty">
                 {normalizedSearch ? '没有匹配的模板。' : '还没有自己的模板，请先导入。'}
@@ -2875,12 +3008,13 @@ function TemplateConsole({
 function TemplateDeleteDialog({
   onCancel,
   onConfirm,
-  template,
+  templates,
 }: {
   onCancel: () => void
   onConfirm: () => void
-  template: PrintTemplate
+  templates: PrintTemplate[]
 }) {
+  const isBulk = templates.length > 1
   const cancelButtonRef = useRef<HTMLButtonElement>(null)
   const dialogRef = useRef<HTMLElement>(null)
 
@@ -2938,10 +3072,17 @@ function TemplateDeleteDialog({
         role="dialog"
       >
         <p className="eyebrow">模板管理</p>
-        <h2 id="template-delete-title">删除自定义模板？</h2>
+        <h2 id="template-delete-title">{isBulk ? `删除选中的 ${templates.length} 个模板？` : '删除自定义模板？'}</h2>
         <p id="template-delete-description">
-          将永久删除“{template.name}”及其排版设置。此操作无法撤销。
+          {isBulk ? '将永久删除下面这些模板及其排版设置。此操作无法撤销。' : `将永久删除“${templates[0]?.name ?? ''}”及其排版设置。此操作无法撤销。`}
         </p>
+        {isBulk ? (
+          <ul className="template-delete-list">
+            {templates.map((template) => (
+              <li key={template.id}>{template.name}</li>
+            ))}
+          </ul>
+        ) : null}
         <p className="template-delete-note">
           已经开始的打印使用点击时的单据快照，不受本次删除影响。
         </p>
@@ -2950,7 +3091,7 @@ function TemplateDeleteDialog({
             取消
           </button>
           <button className="template-delete-confirm" onClick={onConfirm} type="button">
-            删除模板
+            {isBulk ? `删除 ${templates.length} 个模板` : '删除模板'}
           </button>
         </div>
       </section>
